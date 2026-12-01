@@ -12,7 +12,7 @@
 
 ## Test
 
-Currently tests ship media files under `tests/data/`, so `cargo test` does **not** require extra tools. \
+Currently, tests ship media files under `tests/data/`, so `cargo test` does **not** require extra tools. \
 If you want to regenerate those fixtures locally, you'll need:
 
 - `ffmpeg`: already installed for the build/runtime
