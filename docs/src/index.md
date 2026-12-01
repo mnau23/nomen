@@ -6,9 +6,7 @@
 - Clone the repository locally.
 - Run `cargo install --path .` to compile and install the executable: it will be installed under `/.cargo/bin`.
 
-Once installed, you can make sure everything is fine by showing the version: `nomen --version`. The short form `nomen -V` is equivalent.
-
-Then, you can run `nomen --help` from any directory to read the usage instructions.
+Once installed, check the version with `nomen --version` (or `nomen -V`) and read the usage instructions with `nomen --help` from any directory.
 
 ## Usage
 
