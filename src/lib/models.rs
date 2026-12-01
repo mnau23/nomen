@@ -19,6 +19,7 @@ fn parse_directory(s: &str) -> Result<PathBuf, anyhow::Error> {
 
 /// Processes and renames files in a directory based on the specified file type.
 #[derive(Debug, Parser)]
+#[command(version)]
 pub struct Args {
 	/// Directory path
 	#[arg(long, value_hint = clap::ValueHint::DirPath, value_parser = parse_directory)]
