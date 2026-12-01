@@ -5,7 +5,10 @@
 - First of all, check the required dependencies in the [Requirements](./requirements.md) page.
 - Clone the repository locally.
 - Run `cargo install --path .` to compile and install the executable: it will be installed under `/.cargo/bin`.
-- Run `nomen --help` from any directory to read the usage instructions.
+
+Once installed, you can make sure everything is fine by showing the version: `nomen --version`. The short form `nomen -V` is equivalent.
+
+Then, you can run `nomen --help` from any directory to read the usage instructions.
 
 ## Usage
 
