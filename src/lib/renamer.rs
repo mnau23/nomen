@@ -319,7 +319,7 @@ impl Renamer for Path {
 						format!(
 							"Failed to rename file '{}' -> '{}'",
 							self.display(),
-							&new_file_path.display()
+							new_file_path.display()
 						)
 					})?;
 				}
