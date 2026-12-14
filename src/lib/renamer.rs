@@ -2,6 +2,7 @@ use crate::helpers::add_padded_numbering;
 use crate::models::{DateString, FileType, PhotoMetadata, VideoMetadata};
 use anyhow::Context;
 use exif::{In, Reader, Tag};
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::BufReader;
@@ -342,13 +343,37 @@ impl Renamer for Path {
 	}
 
 	fn apply(&self, plan: &RenamePlan) -> anyhow::Result<RenameReport> {
-		let mut applied = 0;
+		let mut destinations = HashSet::with_capacity(plan.operations.len());
 		for operation in &plan.operations {
 			anyhow::ensure!(
 				operation.from.parent() == Some(self) && operation.to.parent() == Some(self),
 				"Rename operation is outside directory '{}'",
 				self.display()
 			);
+			anyhow::ensure!(
+				destinations.insert(operation.to.clone()),
+				"Multiple rename operations target '{}'",
+				operation.to.display()
+			);
+
+			if operation.from != operation.to {
+				match fs::symlink_metadata(&operation.to) {
+					Ok(_) => anyhow::bail!("Rename destination '{}' already exists", operation.to.display()),
+					Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+					Err(error) => {
+						return Err(error).with_context(|| {
+							format!("Failed to inspect rename destination '{}'", operation.to.display())
+						});
+					}
+				}
+			}
+		}
+
+		let mut applied = 0;
+		for operation in &plan.operations {
+			if operation.from == operation.to {
+				continue;
+			}
 			fs::rename(&operation.from, &operation.to).with_context(|| {
 				format!(
 					"Failed to rename file '{}' -> '{}'",
