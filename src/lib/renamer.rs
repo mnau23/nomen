@@ -167,6 +167,7 @@ impl Renamer for Path {
 			}
 			FileType::All => unreachable!("\"All\" should not be passed here"),
 		};
+
 		let number = add_padded_numbering(3, num);
 		let extension = detected_extension
 			.or_else(|| self.to_lowercase_extension())
@@ -198,11 +199,22 @@ impl Renamer for Path {
 			log::warn!("Unable to read EXIF data from: {}", self.display());
 			"NA".to_string()
 		};
-		let extension = infer::get_from_path(self)
+
+		let detected_extension = infer::get_from_path(self)
 			.ok()
 			.flatten()
 			.filter(|kind| kind.mime_type().starts_with("image/"))
 			.map(|kind| kind.extension().to_string());
+		let original_extension = self.to_lowercase_extension();
+
+		let extension = match detected_extension {
+			Some(extension) if extension == "heif" && original_extension.as_deref() == Some("heic") => {
+				original_extension
+			}
+			Some(extension) => Some(extension),
+			None => original_extension,
+		};
+
 		Ok(PhotoMetadata {
 			capture_date,
 			extension,
@@ -212,6 +224,7 @@ impl Renamer for Path {
 	fn get_video_metadata(&self) -> anyhow::Result<VideoMetadata> {
 		let context = ffmpeg_next::format::input(self)
 			.with_context(|| format!("Failed to open '{}' with FFmpeg", self.display()))?;
+
 		let creation_date = context.metadata().get("creation_time").map_or_else(
 			|| {
 				log::warn!("Missing creation_time tag: {}", self.display());
@@ -219,12 +232,14 @@ impl Renamer for Path {
 			},
 			DateString::parse_and_format,
 		)?;
+
 		let format = context.format();
 		let extensions = format.extensions();
 		let current_extension = self
 			.extension()
 			.and_then(OsStr::to_str)
 			.map(str::to_ascii_lowercase);
+
 		let extension = current_extension
 			.filter(|current| {
 				extensions
@@ -236,6 +251,7 @@ impl Renamer for Path {
 					.first()
 					.map(|extension| extension.to_ascii_lowercase())
 			});
+
 		Ok(VideoMetadata {
 			creation_date,
 			extension,
@@ -259,6 +275,7 @@ impl Renamer for Path {
 	fn find_conflicts(&self, operations: &[RenameOp]) -> anyhow::Result<Vec<RenameIssue>> {
 		let mut destinations = HashSet::with_capacity(operations.len());
 		let mut conflicts = Vec::new();
+
 		for operation in operations {
 			anyhow::ensure!(
 				operation.from.parent() == Some(self) && operation.to.parent() == Some(self),
@@ -343,12 +360,14 @@ impl Renamer for Path {
 		let mut vid_counter = 1;
 		let mut operations = Vec::with_capacity(entries.len());
 		let mut skipped = Vec::new();
+
 		for (file_path, kind) in entries {
 			let (rename_as, counter) = match (file_type, kind) {
 				(FileType::Photo | FileType::All, DetectedKind::Photo) => (FileType::Photo, img_counter),
 				(FileType::Video | FileType::All, DetectedKind::Video) => (FileType::Video, vid_counter),
 				_ => continue,
 			};
+
 			let new_name = match file_path.generate_new_name(rename_as, counter) {
 				Ok(name) => name,
 				Err(error) => {
@@ -363,13 +382,16 @@ impl Renamer for Path {
 					continue;
 				}
 			};
+
 			match kind {
 				DetectedKind::Photo => img_counter += 1,
 				DetectedKind::Video => vid_counter += 1,
 				DetectedKind::Other => unreachable!("unsupported files are filtered before planning"),
 			}
+
 			let parent = file_path.parent().unwrap_or_else(|| Self::new("."));
 			let to = parent.join(new_name);
+
 			operations.push(RenameOp {
 				from: file_path,
 				to,
@@ -378,6 +400,7 @@ impl Renamer for Path {
 		}
 
 		let conflicts = self.find_conflicts(&operations)?;
+
 		Ok(RenamePlan {
 			operations,
 			skipped,
@@ -387,6 +410,7 @@ impl Renamer for Path {
 
 	fn apply(&self, plan: &RenamePlan) -> anyhow::Result<RenameReport> {
 		let conflicts = self.find_conflicts(&plan.operations)?;
+
 		if !conflicts.is_empty() {
 			let details = conflicts
 				.iter()
@@ -401,6 +425,8 @@ impl Renamer for Path {
 			if operation.from == operation.to {
 				continue;
 			}
+
+			// on Unix, fs::rename replaces an existing destination, so the pre-flight plan above must reject collisions first
 			fs::rename(&operation.from, &operation.to).with_context(|| {
 				format!(
 					"Failed to rename file '{}' -> '{}'",
@@ -410,6 +436,7 @@ impl Renamer for Path {
 			})?;
 			applied += 1;
 		}
+
 		Ok(RenameReport {
 			planned: plan.operations.len(),
 			applied,
