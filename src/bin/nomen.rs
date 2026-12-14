@@ -10,6 +10,7 @@ fn main() -> anyhow::Result<()> {
 
 	let args = Args::parse();
 	log::debug!("Input: {args:?}");
+
 	// initialize FFmpeg only when needed
 	if matches!(args.file_type, FileType::All | FileType::Video) {
 		log::trace!("Initializing FFmpeg...");
@@ -17,6 +18,7 @@ fn main() -> anyhow::Result<()> {
 	} else {
 		log::trace!("Skipping FFmpeg initialization...");
 	}
+
 	let plan = args.directory.plan(args.file_type).with_context(|| {
 		format!(
 			"Failed to plan changes for '{}' (file_type={:?})",
@@ -41,6 +43,7 @@ fn main() -> anyhow::Result<()> {
 
 	let conflict_count = plan.conflicts.len();
 	print_plan(&plan);
+
 	let report = if run_mode.should_apply() {
 		args.directory
 			.apply(&plan)
@@ -52,9 +55,11 @@ fn main() -> anyhow::Result<()> {
 			skipped: plan.skipped,
 		}
 	};
+
 	for issue in &report.skipped {
 		println!("⚠️  Skipped '{}': {}", issue.path.display(), issue.reason);
 	}
+
 	if report.planned == 0 {
 		if report.skipped.is_empty() {
 			println!("\nEmpty folder! No files to process.\n");
@@ -82,6 +87,7 @@ fn print_plan(plan: &RenamePlan) {
 	if plan.operations.is_empty() && plan.conflicts.is_empty() {
 		return;
 	}
+
 	if !plan.operations.is_empty() {
 		println!("\n| {:^40} | {:^40} |", "CURRENT", "NEW");
 		let separator = "=".repeat(40);
@@ -118,6 +124,7 @@ fn ask_confirmation(args: &Args) -> anyhow::Result<bool> {
 	} else {
 		format!("'{}'", args.directory.display())
 	};
+
 	println!(
 		"Apply changes in {directory_label} for file types '{:?}'?",
 		args.file_type
