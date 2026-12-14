@@ -24,12 +24,20 @@ pub struct RenameOp {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RenamePlan {
 	pub operations: Vec<RenameOp>,
+	pub skipped: Vec<RenameIssue>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RenameIssue {
+	pub path: PathBuf,
+	pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RenameReport {
 	pub planned: usize,
 	pub applied: usize,
+	pub skipped: Vec<RenameIssue>,
 }
 
 pub trait Renamer {
@@ -258,21 +266,32 @@ impl Renamer for Path {
 		let mut img_counter = 1;
 		let mut vid_counter = 1;
 		let mut operations = Vec::with_capacity(entries.len());
+		let mut skipped = Vec::new();
 		for (file_path, kind) in entries {
 			let (rename_as, counter) = match (file_type, kind) {
-				(FileType::Photo | FileType::All, DetectedKind::Photo) => {
-					let counter = img_counter;
-					img_counter += 1;
-					(FileType::Photo, counter)
-				}
-				(FileType::Video | FileType::All, DetectedKind::Video) => {
-					let counter = vid_counter;
-					vid_counter += 1;
-					(FileType::Video, counter)
-				}
+				(FileType::Photo | FileType::All, DetectedKind::Photo) => (FileType::Photo, img_counter),
+				(FileType::Video | FileType::All, DetectedKind::Video) => (FileType::Video, vid_counter),
 				_ => continue,
 			};
-			let new_name = file_path.generate_new_name(rename_as, counter)?;
+			let new_name = match file_path.generate_new_name(rename_as, counter) {
+				Ok(name) => name,
+				Err(error) => {
+					log::warn!(
+						"Skipping '{}' because metadata could not be read: {error:#}",
+						file_path.display()
+					);
+					skipped.push(RenameIssue {
+						path: file_path,
+						reason: format!("{error:#}"),
+					});
+					continue;
+				}
+			};
+			match kind {
+				DetectedKind::Photo => img_counter += 1,
+				DetectedKind::Video => vid_counter += 1,
+				DetectedKind::Other => unreachable!("unsupported files are filtered before planning"),
+			}
 			let parent = file_path.parent().unwrap_or_else(|| Self::new("."));
 			let to = parent.join(new_name);
 			operations.push(RenameOp {
@@ -282,7 +301,7 @@ impl Renamer for Path {
 			});
 		}
 
-		Ok(RenamePlan { operations })
+		Ok(RenamePlan { operations, skipped })
 	}
 
 	fn apply(&self, plan: &RenamePlan) -> anyhow::Result<RenameReport> {
@@ -305,6 +324,7 @@ impl Renamer for Path {
 		Ok(RenameReport {
 			planned: plan.operations.len(),
 			applied,
+			skipped: plan.skipped.clone(),
 		})
 	}
 

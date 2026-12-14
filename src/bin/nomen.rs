@@ -47,19 +47,28 @@ fn main() -> anyhow::Result<()> {
 		RenameReport {
 			planned: plan.operations.len(),
 			applied: 0,
+			skipped: plan.skipped,
 		}
 	};
+	for issue in &report.skipped {
+		println!("⚠️  Skipped '{}': {}", issue.path.display(), issue.reason);
+	}
 	if report.planned == 0 {
-		println!("\nEmpty folder! No files to process.\n");
+		if report.skipped.is_empty() {
+			println!("\nEmpty folder! No files to process.\n");
+		} else {
+			println!("\nNo files could be planned for renaming.\n");
+		}
 	} else {
 		println!(
-			"\n✅  Process completed! ({} file(s) {})",
+			"\n✅ Process completed: {} file(s) {}, {} skipped",
 			report.planned,
 			if run_mode.should_apply() {
 				"renamed"
 			} else {
 				"previewed"
-			}
+			},
+			report.skipped.len()
 		);
 	}
 
