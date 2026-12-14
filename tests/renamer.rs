@@ -93,9 +93,9 @@ fn apply_must_not_overwrite_an_existing_destination() {
 
 	// only the photo should be selected (file-type filter above)
 	assert_eq!(plan.operations.len(), 1);
-	// the photo's generated name collides with the existing video file.
+	// the photo's generated name collides with the existing video file
 	assert_eq!(plan.operations[0].to, destination);
-	// dry-run planning reports the collision without changing either file.
+	// dry-run planning reports the collision without changing either file
 	assert_eq!(plan.conflicts.len(), 1);
 	assert_eq!(plan.conflicts[0].path, destination);
 
@@ -113,4 +113,57 @@ fn apply_must_not_overwrite_an_existing_destination() {
 		original_destination,
 		"the existing destination must remain unchanged"
 	);
+}
+
+#[test]
+fn mixed_media_plan_is_a_dry_run_until_applied() {
+	let directory = TestDirectory::new();
+	let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+	let photo = directory.0.join("photo.jpg");
+	let video = directory.0.join("video.mp4");
+	let photo_destination = directory.0.join("2025-09-27_Photo001.jpg");
+	let video_destination = directory.0.join("2025-09-27_Video001.mp4");
+	fs::copy(data.join("photo_with_exif.jpg"), &photo).expect("copy photo fixture");
+	fs::copy(data.join("video_with_creation_time.mp4"), &video).expect("copy video fixture");
+
+	let plan = directory
+		.0
+		.as_path()
+		.plan(FileType::All)
+		.expect("create mixed-media rename plan");
+
+	// the plan should include one photo and one video with their independently numbered names
+	assert_eq!(plan.operations.len(), 2);
+	assert!(plan.conflicts.is_empty());
+	assert!(plan.skipped.is_empty());
+	assert!(
+		plan.operations
+			.iter()
+			.any(|operation| operation.to == photo_destination)
+	);
+	assert!(
+		plan.operations
+			.iter()
+			.any(|operation| operation.to == video_destination)
+	);
+
+	// planning is the dry-run step: it must leave sources in place and create no destinations
+	assert!(photo.exists());
+	assert!(video.exists());
+	assert!(!photo_destination.exists());
+	assert!(!video_destination.exists());
+
+	let report = directory
+		.0
+		.as_path()
+		.apply(&plan)
+		.expect("apply mixed-media rename plan");
+
+	// applying the plan should move both files and report both successful renames
+	assert_eq!(report.planned, 2);
+	assert_eq!(report.applied, 2);
+	assert!(!photo.exists());
+	assert!(!video.exists());
+	assert!(photo_destination.exists());
+	assert!(video_destination.exists());
 }
