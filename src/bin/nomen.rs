@@ -39,6 +39,7 @@ fn main() -> anyhow::Result<()> {
 		return Ok(());
 	};
 
+	let conflict_count = plan.conflicts.len();
 	print_plan(&plan);
 	let report = if run_mode.should_apply() {
 		args.directory
@@ -62,14 +63,15 @@ fn main() -> anyhow::Result<()> {
 		}
 	} else {
 		println!(
-			"\n✅ Process completed: {} file(s) {}, {} skipped",
+			"\n✅ Process completed: {} file(s) {}, {} skipped, {} conflict(s)",
 			report.planned,
 			if run_mode.should_apply() {
 				"renamed"
 			} else {
 				"previewed"
 			},
-			report.skipped.len()
+			report.skipped.len(),
+			conflict_count
 		);
 	}
 
@@ -77,24 +79,29 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn print_plan(plan: &RenamePlan) {
-	if plan.operations.is_empty() {
+	if plan.operations.is_empty() && plan.conflicts.is_empty() {
 		return;
 	}
-	println!("\n| {:^40} | {:^40} |", "CURRENT", "NEW");
-	let separator = "=".repeat(40);
-	println!("| {separator:<40} | {separator:<40} |");
-	for operation in &plan.operations {
-		let from = operation
-			.from
-			.file_name()
-			.unwrap_or_default()
-			.to_string_lossy();
-		let to = operation
-			.to
-			.file_name()
-			.unwrap_or_default()
-			.to_string_lossy();
-		println!("| {from:<40} | {to:<40} |");
+	if !plan.operations.is_empty() {
+		println!("\n| {:^40} | {:^40} |", "CURRENT", "NEW");
+		let separator = "=".repeat(40);
+		println!("| {separator:<40} | {separator:<40} |");
+		for operation in &plan.operations {
+			let from = operation
+				.from
+				.file_name()
+				.unwrap_or_default()
+				.to_string_lossy();
+			let to = operation
+				.to
+				.file_name()
+				.unwrap_or_default()
+				.to_string_lossy();
+			println!("| {from:<40} | {to:<40} |");
+		}
+	}
+	for conflict in &plan.conflicts {
+		println!("⚠️  Conflict at '{}': {}", conflict.path.display(), conflict.reason);
 	}
 }
 
@@ -107,7 +114,7 @@ fn ask_confirmation(args: &Args) -> anyhow::Result<bool> {
 	}
 
 	let directory_label = if args.directory == Path::new(".") {
-		"the current directory".to_string()
+		"the current working directory".to_string()
 	} else {
 		format!("'{}'", args.directory.display())
 	};

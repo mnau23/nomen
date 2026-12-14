@@ -95,6 +95,9 @@ fn apply_must_not_overwrite_an_existing_destination() {
 	assert_eq!(plan.operations.len(), 1);
 	// the photo's generated name collides with the existing video file.
 	assert_eq!(plan.operations[0].to, destination);
+	// dry-run planning reports the collision without changing either file.
+	assert_eq!(plan.conflicts.len(), 1);
+	assert_eq!(plan.conflicts[0].path, destination);
 
 	// attempt to apply the rename plan
 	let result = directory.0.as_path().apply(&plan);

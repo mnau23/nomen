@@ -26,6 +26,7 @@ pub struct RenameOp {
 pub struct RenamePlan {
 	pub operations: Vec<RenameOp>,
 	pub skipped: Vec<RenameIssue>,
+	pub conflicts: Vec<RenameIssue>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -100,6 +101,9 @@ pub trait Renamer {
 
 	/// Builds a rename plan without changing the filesystem.
 	fn plan(&self, file_type: FileType) -> anyhow::Result<RenamePlan>;
+
+	/// Finds duplicate or already occupied destinations in a set of rename operations.
+	fn find_conflicts(&self, operations: &[RenameOp]) -> anyhow::Result<Vec<RenameIssue>>;
 
 	/// Applies a previously generated plan.
 	fn apply(&self, plan: &RenamePlan) -> anyhow::Result<RenameReport>;
@@ -252,6 +256,40 @@ impl Renamer for Path {
 		self.detect_kind() == DetectedKind::Video
 	}
 
+	fn find_conflicts(&self, operations: &[RenameOp]) -> anyhow::Result<Vec<RenameIssue>> {
+		let mut destinations = HashSet::with_capacity(operations.len());
+		let mut conflicts = Vec::new();
+		for operation in operations {
+			anyhow::ensure!(
+				operation.from.parent() == Some(self) && operation.to.parent() == Some(self),
+				"Rename operation is outside directory '{}'",
+				self.display()
+			);
+			if !destinations.insert(operation.to.clone()) {
+				conflicts.push(RenameIssue {
+					path: operation.to.clone(),
+					reason: "multiple operations have the same destination".to_string(),
+				});
+			}
+
+			if operation.from != operation.to {
+				match fs::symlink_metadata(&operation.to) {
+					Ok(_) => conflicts.push(RenameIssue {
+						path: operation.to.clone(),
+						reason: "destination already exists".to_string(),
+					}),
+					Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+					Err(error) => {
+						return Err(error).with_context(|| {
+							format!("Failed to inspect rename destination '{}'", operation.to.display())
+						});
+					}
+				}
+			}
+		}
+		Ok(conflicts)
+	}
+
 	fn plan(&self, file_type: FileType) -> anyhow::Result<RenamePlan> {
 		// collect all entries, filter only valid files
 		let mut entries: Vec<(PathBuf, DetectedKind)> = fs::read_dir(self)
@@ -339,34 +377,23 @@ impl Renamer for Path {
 			});
 		}
 
-		Ok(RenamePlan { operations, skipped })
+		let conflicts = self.find_conflicts(&operations)?;
+		Ok(RenamePlan {
+			operations,
+			skipped,
+			conflicts,
+		})
 	}
 
 	fn apply(&self, plan: &RenamePlan) -> anyhow::Result<RenameReport> {
-		let mut destinations = HashSet::with_capacity(plan.operations.len());
-		for operation in &plan.operations {
-			anyhow::ensure!(
-				operation.from.parent() == Some(self) && operation.to.parent() == Some(self),
-				"Rename operation is outside directory '{}'",
-				self.display()
-			);
-			anyhow::ensure!(
-				destinations.insert(operation.to.clone()),
-				"Multiple rename operations target '{}'",
-				operation.to.display()
-			);
-
-			if operation.from != operation.to {
-				match fs::symlink_metadata(&operation.to) {
-					Ok(_) => anyhow::bail!("Rename destination '{}' already exists", operation.to.display()),
-					Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-					Err(error) => {
-						return Err(error).with_context(|| {
-							format!("Failed to inspect rename destination '{}'", operation.to.display())
-						});
-					}
-				}
-			}
+		let conflicts = self.find_conflicts(&plan.operations)?;
+		if !conflicts.is_empty() {
+			let details = conflicts
+				.iter()
+				.map(|conflict| format!("'{}': {}", conflict.path.display(), conflict.reason))
+				.collect::<Vec<_>>()
+				.join(", ");
+			anyhow::bail!("Cannot apply rename plan due to conflicts: {details}");
 		}
 
 		let mut applied = 0;
