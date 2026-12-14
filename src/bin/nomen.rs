@@ -1,7 +1,7 @@
 use anyhow::Context;
 use clap::Parser;
 use nomen::models::{Args, FileType, RunMode};
-use nomen::renamer::Renamer;
+use nomen::renamer::{RenamePlan, RenameReport, Renamer};
 use std::io::{self, IsTerminal, Write};
 
 fn main() -> anyhow::Result<()> {
@@ -9,7 +9,6 @@ fn main() -> anyhow::Result<()> {
 
 	let args = Args::parse();
 	log::debug!("Input: {args:?}");
-
 	// initialize FFmpeg only when needed
 	if matches!(args.file_type, FileType::All | FileType::Video) {
 		log::trace!("Initializing FFmpeg...");
@@ -17,6 +16,13 @@ fn main() -> anyhow::Result<()> {
 	} else {
 		log::trace!("Skipping FFmpeg initialization...");
 	}
+	let plan = args.directory.plan(args.file_type).with_context(|| {
+		format!(
+			"Failed to plan changes for '{}' (file_type={:?})",
+			args.directory.display(),
+			args.file_type
+		)
+	})?;
 
 	let run_mode = if args.dry_run {
 		println!("🦺 Dry run enabled: no changes will be applied.");
@@ -32,17 +38,54 @@ fn main() -> anyhow::Result<()> {
 		return Ok(());
 	};
 
-	args.directory
-		.process(args.file_type, run_mode)
-		.with_context(|| {
-			format!(
-				"Failed to process directory '{}' (file_type={:?}, mode={run_mode:?})",
-				args.directory.display(),
-				args.file_type
-			)
-		})?;
+	print_plan(&plan);
+	let report = if run_mode.should_apply() {
+		args.directory
+			.apply(&plan)
+			.with_context(|| format!("Failed to apply plan for '{}'", args.directory.display()))?
+	} else {
+		RenameReport {
+			planned: plan.operations.len(),
+			applied: 0,
+		}
+	};
+	if report.planned == 0 {
+		println!("\nEmpty folder! No files to process.\n");
+	} else {
+		println!(
+			"\n✅  Process completed! ({} file(s) {})",
+			report.planned,
+			if run_mode.should_apply() {
+				"renamed"
+			} else {
+				"previewed"
+			}
+		);
+	}
 
 	Ok(())
+}
+
+fn print_plan(plan: &RenamePlan) {
+	if plan.operations.is_empty() {
+		return;
+	}
+	println!("\n| {:^40} | {:^40} |", "CURRENT", "NEW");
+	let separator = "=".repeat(40);
+	println!("| {separator:<40} | {separator:<40} |");
+	for operation in &plan.operations {
+		let from = operation
+			.from
+			.file_name()
+			.unwrap_or_default()
+			.to_string_lossy();
+		let to = operation
+			.to
+			.file_name()
+			.unwrap_or_default()
+			.to_string_lossy();
+		println!("| {from:<40} | {to:<40} |");
+	}
 }
 
 fn ask_confirmation(args: &Args) -> anyhow::Result<bool> {
