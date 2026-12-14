@@ -1,5 +1,5 @@
 use crate::helpers::add_padded_numbering;
-use crate::models::{DateString, FileType};
+use crate::models::{DateString, FileType, PhotoMetadata, VideoMetadata};
 use anyhow::Context;
 use exif::{In, Reader, Tag};
 use std::ffi::OsStr;
@@ -12,12 +12,6 @@ pub enum DetectedKind {
 	Other,
 	Photo,
 	Video,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VideoMetadata {
-	pub creation_date: String,
-	pub extension: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -69,7 +63,7 @@ pub trait Renamer {
 	/// Returns an error if the file's date cannot be retrieved.
 	fn generate_new_name(&self, file_type: FileType, num: usize) -> anyhow::Result<String>;
 
-	/// Retrieves the original date when an item was taken from its EXIF metadata.
+	/// Retrieves the original capture date and extension detected from its EXIF metadata.
 	///
 	/// # Returns
 	///
@@ -82,7 +76,7 @@ pub trait Renamer {
 	/// This function will return an error if:
 	/// - the file cannot be opened (e.g., the file does not exist or access is denied).
 	/// - there is an issue parsing the date from the EXIF metadata (e.g., if the date format is invalid).
-	fn get_date_from_photo(&self) -> anyhow::Result<String>;
+	fn get_photo_metadata(&self) -> anyhow::Result<PhotoMetadata>;
 
 	/// Retrieves the creation date and a suitable extension from its container format.
 	///
@@ -158,14 +152,10 @@ impl Renamer for Path {
 
 	fn generate_new_name(&self, file_type: FileType, num: usize) -> anyhow::Result<String> {
 		let (taken_date, detected_extension) = match file_type {
-			FileType::Photo => (
-				self.get_date_from_photo()?,
-				infer::get_from_path(self)
-					.ok()
-					.flatten()
-					.filter(|kind| kind.mime_type().starts_with("image/"))
-					.map(|kind| kind.extension().to_string()),
-			),
+			FileType::Photo => {
+				let metadata = self.get_photo_metadata()?;
+				(metadata.capture_date, metadata.extension)
+			}
 			FileType::Video => {
 				let metadata = self.get_video_metadata()?;
 				(metadata.creation_date, metadata.extension)
@@ -180,29 +170,38 @@ impl Renamer for Path {
 		Ok(format!("{taken_date}_{file_type:?}{number}.{extension}"))
 	}
 
-	fn get_date_from_photo(&self) -> anyhow::Result<String> {
+	fn get_photo_metadata(&self) -> anyhow::Result<PhotoMetadata> {
 		let file =
 			fs::File::open(self).with_context(|| format!("Failed to open '{}' for EXIF data", self.display()))?;
 		let mut buf_reader = BufReader::new(&file);
 		let exif_reader = Reader::new();
 
-		let Ok(exif_data) = exif_reader.read_from_container(&mut buf_reader) else {
+		let capture_date = if let Ok(exif_data) = exif_reader.read_from_container(&mut buf_reader) {
+			exif_data
+				.get_field(Tag::DateTimeOriginal, In::PRIMARY)
+				.map_or_else(
+					|| {
+						log::warn!("Missing DateTimeOriginal tag: {}", self.display());
+						Ok("NA".to_string())
+					},
+					|field| {
+						let value = field.display_value().with_unit(&exif_data);
+						DateString::parse_and_format(&value.to_string())
+					},
+				)?
+		} else {
 			log::warn!("Unable to read EXIF data from: {}", self.display());
-			return Ok("NA".to_string());
+			"NA".to_string()
 		};
-
-		exif_data
-			.get_field(Tag::DateTimeOriginal, In::PRIMARY)
-			.map_or_else(
-				|| {
-					log::warn!("Missing DateTimeOriginal tag");
-					Ok("NA".to_string())
-				},
-				|field| {
-					let value = field.display_value().with_unit(&exif_data);
-					DateString::parse_and_format(&value.to_string())
-				},
-			)
+		let extension = infer::get_from_path(self)
+			.ok()
+			.flatten()
+			.filter(|kind| kind.mime_type().starts_with("image/"))
+			.map(|kind| kind.extension().to_string());
+		Ok(PhotoMetadata {
+			capture_date,
+			extension,
+		})
 	}
 
 	fn get_video_metadata(&self) -> anyhow::Result<VideoMetadata> {

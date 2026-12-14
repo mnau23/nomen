@@ -17,9 +17,9 @@ fn test_get_video_metadata_date(path_str: &str, expected: &str) {
 /// Add metadata: `exiftool -DateTimeOriginal="2025:09:27 08:00:00" tests/data/file.jpg`.
 #[test_case("tests/data/photo_with_exif.jpg", "2025-09-27" ; "with creation_time")]
 #[test_case("tests/data/photo_without_exif.png", "NA" ; "without creation_time")]
-fn test_get_date_from_photo(path_str: &str, expected: &str) {
+fn test_get_photo_metadata_date(path_str: &str, expected: &str) {
 	let path = Path::new(path_str);
-	let date = path.get_date_from_photo().unwrap();
+	let date = path.get_photo_metadata().unwrap().capture_date;
 	assert_eq!(date, expected);
 }
 

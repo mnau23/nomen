@@ -71,6 +71,18 @@ impl DateString {
 	}
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VideoMetadata {
+	pub creation_date: String,
+	pub extension: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PhotoMetadata {
+	pub capture_date: String,
+	pub extension: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
