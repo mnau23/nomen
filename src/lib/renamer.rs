@@ -15,6 +15,12 @@ pub enum DetectedKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VideoMetadata {
+	pub creation_date: String,
+	pub extension: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RenameOp {
 	pub from: PathBuf,
 	pub to: PathBuf,
@@ -78,7 +84,7 @@ pub trait Renamer {
 	/// - there is an issue parsing the date from the EXIF metadata (e.g., if the date format is invalid).
 	fn get_date_from_photo(&self) -> anyhow::Result<String>;
 
-	/// Retrieves the creation date from its metadata.
+	/// Retrieves the creation date and a suitable extension from its container format.
 	///
 	/// # Returns
 	///
@@ -89,7 +95,7 @@ pub trait Renamer {
 	/// # Errors
 	///
 	/// Returns an `anyhow::Error` if there is an issue accessing or reading the video file.
-	fn get_date_from_video(&self) -> anyhow::Result<String>;
+	fn get_video_metadata(&self) -> anyhow::Result<VideoMetadata>;
 
 	fn is_hidden(&self) -> bool;
 
@@ -151,13 +157,25 @@ impl Renamer for Path {
 	}
 
 	fn generate_new_name(&self, file_type: FileType, num: usize) -> anyhow::Result<String> {
-		let taken_date = match file_type {
-			FileType::Photo => self.get_date_from_photo()?,
-			FileType::Video => self.get_date_from_video()?,
+		let (taken_date, detected_extension) = match file_type {
+			FileType::Photo => (
+				self.get_date_from_photo()?,
+				infer::get_from_path(self)
+					.ok()
+					.flatten()
+					.filter(|kind| kind.mime_type().starts_with("image/"))
+					.map(|kind| kind.extension().to_string()),
+			),
+			FileType::Video => {
+				let metadata = self.get_video_metadata()?;
+				(metadata.creation_date, metadata.extension)
+			}
 			FileType::All => unreachable!("\"All\" should not be passed here"),
 		};
 		let number = add_padded_numbering(3, num);
-		let extension = self.to_lowercase_extension().unwrap_or_default();
+		let extension = detected_extension
+			.or_else(|| self.to_lowercase_extension())
+			.unwrap_or_default();
 
 		Ok(format!("{taken_date}_{file_type:?}{number}.{extension}"))
 	}
@@ -187,17 +205,37 @@ impl Renamer for Path {
 			)
 	}
 
-	fn get_date_from_video(&self) -> anyhow::Result<String> {
-		let context = ffmpeg_next::format::input(&self)
+	fn get_video_metadata(&self) -> anyhow::Result<VideoMetadata> {
+		let context = ffmpeg_next::format::input(self)
 			.with_context(|| format!("Failed to open '{}' with FFmpeg", self.display()))?;
-
-		context.metadata().get("creation_time").map_or_else(
+		let creation_date = context.metadata().get("creation_time").map_or_else(
 			|| {
-				log::warn!("Missing creation_time tag");
+				log::warn!("Missing creation_time tag: {}", self.display());
 				Ok("NA".to_string())
 			},
 			DateString::parse_and_format,
-		)
+		)?;
+		let format = context.format();
+		let extensions = format.extensions();
+		let current_extension = self
+			.extension()
+			.and_then(OsStr::to_str)
+			.map(str::to_ascii_lowercase);
+		let extension = current_extension
+			.filter(|current| {
+				extensions
+					.iter()
+					.any(|extension| extension.eq_ignore_ascii_case(current))
+			})
+			.or_else(|| {
+				extensions
+					.first()
+					.map(|extension| extension.to_ascii_lowercase())
+			});
+		Ok(VideoMetadata {
+			creation_date,
+			extension,
+		})
 	}
 
 	fn is_hidden(&self) -> bool {

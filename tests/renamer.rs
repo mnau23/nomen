@@ -7,9 +7,9 @@ use test_case::test_case;
 /// Add metadata: `ffmpeg -i tests/data/another.mp4 -metadata creation_time="2025-09-27T08:00:00Z" -codec copy tests/data/file.mp4`.
 #[test_case("tests/data/video_with_creation_time.mp4", "2025-09-27" ; "with creation_time")]
 #[test_case("tests/data/video_without_creation_time.mov", "NA" ; "without creation_time")]
-fn test_get_date_from_video(path_str: &str, expected: &str) {
+fn test_get_video_metadata_date(path_str: &str, expected: &str) {
 	let path = Path::new(path_str);
-	let date = path.get_date_from_video().unwrap();
+	let date = path.get_video_metadata().unwrap().creation_date;
 	assert_eq!(date, expected);
 }
 
