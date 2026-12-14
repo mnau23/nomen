@@ -1,6 +1,8 @@
 use nomen::models::FileType;
 use nomen::renamer::{DetectedKind, Renamer};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use test_case::test_case;
 
 /// Generate fake video files: `ffmpeg -f lavfi -i color=c=black:s=320x240:d=1 -c:v prores_ks -profile:v 0 tests/data/file.mov`.\
@@ -50,4 +52,62 @@ fn test_detect_kind_ignores_wrong_extension(
 	assert_eq!(path.extension_is_video(), expected_ext_video);
 	assert_eq!(path.extension_is_photo(), expected_ext_photo);
 	assert_eq!(path.detect_kind(), expected_kind);
+}
+
+struct TestDirectory(PathBuf);
+
+impl TestDirectory {
+	fn new() -> Self {
+		let unique = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.expect("system clock is before UNIX epoch")
+			.as_nanos();
+		let path = std::env::temp_dir().join(format!("nomen-test-{}-{unique}", std::process::id()));
+		fs::create_dir(&path).expect("create temporary test directory");
+		Self(path)
+	}
+}
+
+impl Drop for TestDirectory {
+	fn drop(&mut self) {
+		let _ = fs::remove_dir_all(&self.0);
+	}
+}
+
+#[test]
+fn apply_must_not_overwrite_an_existing_destination() {
+	let directory = TestDirectory::new();
+	let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+	let source = directory.0.join("source.jpg");
+	let destination = directory.0.join("2025-09-27_Photo001.jpg");
+	fs::copy(data.join("photo_with_exif.jpg"), &source).expect("copy photo fixture");
+	fs::copy(data.join("actually_video.jpg"), &destination).expect("copy video fixture");
+	let original_destination = fs::read(&destination).expect("read destination before rename");
+
+	// create a rename plan
+	let plan = directory
+		.0
+		.as_path()
+		.plan(FileType::Photo)
+		.expect("create rename plan");
+
+	// only the photo should be selected (file-type filter above)
+	assert_eq!(plan.operations.len(), 1);
+	// the photo's generated name collides with the existing video file.
+	assert_eq!(plan.operations[0].to, destination);
+
+	// attempt to apply the rename plan
+	let result = directory.0.as_path().apply(&plan);
+
+	// a collision must be rejected instead of silently replacing the destination
+	assert!(result.is_err(), "applying a plan must reject an occupied destination");
+	// rejecting the rename must leave the source photo in its original location
+	assert!(source.exists(), "the original photo must remain in place");
+
+	// the pre-existing video must retain its original contents
+	assert_eq!(
+		fs::read(&destination).expect("read destination after rejected rename"),
+		original_destination,
+		"the existing destination must remain unchanged"
+	);
 }
