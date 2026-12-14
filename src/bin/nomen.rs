@@ -3,6 +3,7 @@ use clap::Parser;
 use nomen::models::{Args, FileType, RunMode};
 use nomen::renamer::{RenamePlan, RenameReport, Renamer};
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 
 fn main() -> anyhow::Result<()> {
 	env_logger::init();
@@ -105,9 +106,13 @@ fn ask_confirmation(args: &Args) -> anyhow::Result<bool> {
 		);
 	}
 
+	let directory_label = if args.directory == Path::new(".") {
+		"the current directory".to_string()
+	} else {
+		format!("'{}'", args.directory.display())
+	};
 	println!(
-		"Apply changes in '{}' for file types '{:?}'?",
-		args.directory.display(),
+		"Apply changes in {directory_label} for file types '{:?}'?",
 		args.file_type
 	);
 	print!("Type 'yes' (or 'y') to continue: ");
