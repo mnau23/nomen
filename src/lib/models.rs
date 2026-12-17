@@ -71,17 +71,29 @@ impl DateString {
 	}
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VideoMetadata {
+	pub creation_date: String,
+	pub extension: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PhotoMetadata {
+	pub capture_date: String,
+	pub extension: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use test_case::test_case;
 
-	#[test_case("2024-10-16 12:34:56", Ok("2024-10-16".to_string()); "space separated datetime")]
-	#[test_case("2024-10-16T12:34:56.123Z", Ok("2024-10-16".to_string()); "T separator with fractional seconds")]
-	#[test_case("2024-10", Err("Failed to parse and format date: 2024-10".to_string()); "invalid datetime")]
-	fn test_parse_and_format(input: &str, expected: Result<String, String>) {
+	#[test_case("2024-10-16 12:34:56", Ok("2024-10-16"); "space separated datetime")]
+	#[test_case("2024-10-16T12:34:56.123Z", Ok("2024-10-16"); "T separator with fractional seconds")]
+	#[test_case("2024-10", Err("Failed to parse and format date: 2024-10"); "invalid datetime")]
+	fn test_parse_and_format(input: &str, expected: Result<&str, &str>) {
 		let result = DateString::parse_and_format(input).map_err(|e| e.to_string());
-
-		assert_eq!(result, expected);
+		let actual = result.as_ref().map(String::as_str).map_err(String::as_str);
+		assert_eq!(actual, expected);
 	}
 }

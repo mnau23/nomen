@@ -1,7 +1,8 @@
-use crate::helpers::{add_padded_numbering, print_header};
-use crate::models::{DateString, FileType, RunMode};
+use crate::helpers::add_padded_numbering;
+use crate::models::{DateString, FileType, PhotoMetadata, VideoMetadata};
 use anyhow::Context;
 use exif::{In, Reader, Tag};
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::BufReader;
@@ -12,6 +13,33 @@ pub enum DetectedKind {
 	Other,
 	Photo,
 	Video,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RenameOp {
+	pub from: PathBuf,
+	pub to: PathBuf,
+	pub kind: DetectedKind,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RenamePlan {
+	pub operations: Vec<RenameOp>,
+	pub skipped: Vec<RenameIssue>,
+	pub conflicts: Vec<RenameIssue>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RenameIssue {
+	pub path: PathBuf,
+	pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RenameReport {
+	pub planned: usize,
+	pub applied: usize,
+	pub skipped: Vec<RenameIssue>,
 }
 
 pub trait Renamer {
@@ -37,7 +65,7 @@ pub trait Renamer {
 	/// Returns an error if the file's date cannot be retrieved.
 	fn generate_new_name(&self, file_type: FileType, num: usize) -> anyhow::Result<String>;
 
-	/// Retrieves the original date when an item was taken from its EXIF metadata.
+	/// Retrieves the original capture date and extension detected from its EXIF metadata.
 	///
 	/// # Returns
 	///
@@ -50,9 +78,9 @@ pub trait Renamer {
 	/// This function will return an error if:
 	/// - the file cannot be opened (e.g., the file does not exist or access is denied).
 	/// - there is an issue parsing the date from the EXIF metadata (e.g., if the date format is invalid).
-	fn get_date_from_photo(&self) -> anyhow::Result<String>;
+	fn get_photo_metadata(&self) -> anyhow::Result<PhotoMetadata>;
 
-	/// Retrieves the creation date from its metadata.
+	/// Retrieves the creation date and a suitable extension from its container format.
 	///
 	/// # Returns
 	///
@@ -63,7 +91,7 @@ pub trait Renamer {
 	/// # Errors
 	///
 	/// Returns an `anyhow::Error` if there is an issue accessing or reading the video file.
-	fn get_date_from_video(&self) -> anyhow::Result<String>;
+	fn get_video_metadata(&self) -> anyhow::Result<VideoMetadata>;
 
 	fn is_hidden(&self) -> bool;
 
@@ -71,46 +99,26 @@ pub trait Renamer {
 
 	fn is_video(&self) -> bool;
 
-	/// Processes and renames files in a directory based on the specified file type.
-	///
-	/// # Arguments
-	///
-	/// - `file_type`: the type of file to be processed.
-	/// - `mode`: whether to only preview (`DryRun`) or apply changes (`Apply`).
-	///
-	/// # Returns
-	///
-	/// - `Ok(())` if all files are processed successfully.
-	/// - `Err` if any error occur during the renaming or file operations.
+	/// Builds a rename plan without changing the filesystem.
 	///
 	/// # Errors
 	///
-	/// This function will return an error if:
-	/// - the directory cannot be read (e.g., invalid path or insufficient permissions).
-	/// - an error occurs while reading a directory entry (e.g., invalid file or I/O error).
-	/// - an error occurs during file renaming (e.g., due to filesystem restrictions, permissions issues, or name conflicts).
-	fn process(&self, file_type: FileType, mode: RunMode) -> anyhow::Result<()>;
+	/// Returns an error if the directory cannot be read or a destination cannot be inspected.
+	fn plan(&self, file_type: FileType) -> anyhow::Result<RenamePlan>;
 
-	/// Performs the actual renaming of a file and applies the changes when it's not a dry run execution.
-	///
-	/// # Arguments
-	///
-	/// - `file_type`: the type of file being renamed.
-	/// - `num`: a sequential number to append to the new file name.
-	/// - `mode`: whether to only preview (`DryRun`) or apply changes (`Apply`).
-	///
-	/// # Returns
-	///
-	/// - `Ok(())` if it is a dry run or if the file is renamed successfully.
-	/// - `Err` if any file operation fails.
+	/// Finds duplicate or already occupied destinations in a set of rename operations.
 	///
 	/// # Errors
 	///
-	/// This function will return an error if:
-	/// - the directory cannot be read (e.g., invalid path or insufficient permissions).
-	/// - any file entry in the directory cannot be accessed (e.g., due to filesystem issues).
-	/// - an error occurs during file renaming (e.g., due to filesystem restrictions, permissions issues, or name conflicts).
-	fn rename(&self, file_type: FileType, num: usize, mode: RunMode) -> anyhow::Result<()>;
+	/// Returns an error if an operation refers to a different directory or a destination cannot be inspected.
+	fn find_conflicts(&self, operations: &[RenameOp]) -> anyhow::Result<Vec<RenameIssue>>;
+
+	/// Applies a previously generated plan.
+	///
+	/// # Errors
+	///
+	/// Returns an error if the plan has conflicts or a filesystem rename fails.
+	fn apply(&self, plan: &RenamePlan) -> anyhow::Result<RenameReport>;
 
 	fn to_lowercase_extension(&self) -> Option<String>;
 }
@@ -160,53 +168,120 @@ impl Renamer for Path {
 	}
 
 	fn generate_new_name(&self, file_type: FileType, num: usize) -> anyhow::Result<String> {
-		let taken_date = match file_type {
-			FileType::Photo => self.get_date_from_photo()?,
-			FileType::Video => self.get_date_from_video()?,
+		let (taken_date, detected_extension) = match file_type {
+			FileType::Photo => {
+				let metadata = self.get_photo_metadata()?;
+				(metadata.capture_date, metadata.extension)
+			}
+			FileType::Video => {
+				let metadata = self.get_video_metadata()?;
+				(metadata.creation_date, metadata.extension)
+			}
 			FileType::All => unreachable!("\"All\" should not be passed here"),
 		};
+
 		let number = add_padded_numbering(3, num);
-		let extension = self.to_lowercase_extension().unwrap_or_default();
+		let extension = detected_extension
+			.or_else(|| self.to_lowercase_extension())
+			.unwrap_or_default();
 
 		Ok(format!("{taken_date}_{file_type:?}{number}.{extension}"))
 	}
 
-	fn get_date_from_photo(&self) -> anyhow::Result<String> {
+	fn get_photo_metadata(&self) -> anyhow::Result<PhotoMetadata> {
 		let file =
 			fs::File::open(self).with_context(|| format!("Failed to open '{}' for EXIF data", self.display()))?;
 		let mut buf_reader = BufReader::new(&file);
 		let exif_reader = Reader::new();
 
-		let Ok(exif_data) = exif_reader.read_from_container(&mut buf_reader) else {
+		let capture_date = if let Ok(exif_data) = exif_reader.read_from_container(&mut buf_reader) {
+			exif_data
+				.get_field(Tag::DateTimeOriginal, In::PRIMARY)
+				.map_or_else(
+					|| {
+						log::warn!("Missing DateTimeOriginal tag: {}", self.display());
+						Ok("NA".to_string())
+					},
+					|field| {
+						let value = field.display_value().with_unit(&exif_data);
+						DateString::parse_and_format(&value.to_string())
+					},
+				)?
+		} else {
 			log::warn!("Unable to read EXIF data from: {}", self.display());
-			return Ok("NA".to_string());
+			"NA".to_string()
 		};
 
-		exif_data
-			.get_field(Tag::DateTimeOriginal, In::PRIMARY)
-			.map_or_else(
-				|| {
-					log::warn!("Missing DateTimeOriginal tag");
-					Ok("NA".to_string())
-				},
-				|field| {
-					let value = field.display_value().with_unit(&exif_data);
-					DateString::parse_and_format(&value.to_string())
-				},
-			)
+		let detected_extension = infer::get_from_path(self)
+			.ok()
+			.flatten()
+			.filter(|kind| kind.mime_type().starts_with("image/"))
+			.map(|kind| kind.extension().to_string());
+		let original_extension = self.to_lowercase_extension();
+
+		let extension = match detected_extension {
+			Some(extension) if extension == "heif" && original_extension.as_deref() == Some("heic") => {
+				original_extension
+			}
+			Some(extension) => Some(extension),
+			None => original_extension,
+		};
+
+		Ok(PhotoMetadata {
+			capture_date,
+			extension,
+		})
 	}
 
-	fn get_date_from_video(&self) -> anyhow::Result<String> {
-		let context = ffmpeg_next::format::input(&self)
+	fn get_video_metadata(&self) -> anyhow::Result<VideoMetadata> {
+		let context = ffmpeg_next::format::input(self)
 			.with_context(|| format!("Failed to open '{}' with FFmpeg", self.display()))?;
 
-		context.metadata().get("creation_time").map_or_else(
+		let creation_date = context.metadata().get("creation_time").map_or_else(
 			|| {
-				log::warn!("Missing creation_time tag");
+				log::warn!("Missing creation_time tag: {}", self.display());
 				Ok("NA".to_string())
 			},
 			DateString::parse_and_format,
-		)
+		)?;
+
+		let format = context.format();
+		let extensions = format.extensions();
+		let brand_extension = context
+			.metadata()
+			.get("major_brand")
+			.and_then(|brand| match brand {
+				"qt  " => Some("mov"),
+				"isom" | "iso2" | "mp41" | "mp42" | "avc1" | "M4V " => Some("mp4"),
+				_ => None,
+			})
+			.filter(|brand_extension| {
+				extensions
+					.iter()
+					.any(|extension| extension.eq_ignore_ascii_case(brand_extension))
+			});
+		let current_extension = self
+			.extension()
+			.and_then(OsStr::to_str)
+			.map(str::to_ascii_lowercase);
+
+		let extension = current_extension
+			.filter(|current| {
+				extensions
+					.iter()
+					.any(|extension| extension.eq_ignore_ascii_case(current))
+			})
+			.or_else(|| brand_extension.map(str::to_string))
+			.or_else(|| {
+				extensions
+					.first()
+					.map(|extension| extension.to_ascii_lowercase())
+			});
+
+		Ok(VideoMetadata {
+			creation_date,
+			extension,
+		})
 	}
 
 	fn is_hidden(&self) -> bool {
@@ -223,12 +298,47 @@ impl Renamer for Path {
 		self.detect_kind() == DetectedKind::Video
 	}
 
-	fn process(&self, file_type: FileType, mode: RunMode) -> anyhow::Result<()> {
+	fn find_conflicts(&self, operations: &[RenameOp]) -> anyhow::Result<Vec<RenameIssue>> {
+		let mut destinations = HashSet::with_capacity(operations.len());
+		let mut conflicts = Vec::new();
+
+		for operation in operations {
+			anyhow::ensure!(
+				operation.from.parent() == Some(self) && operation.to.parent() == Some(self),
+				"Rename operation is outside directory '{}'",
+				self.display()
+			);
+			if !destinations.insert(operation.to.clone()) {
+				conflicts.push(RenameIssue {
+					path: operation.to.clone(),
+					reason: "multiple operations have the same destination".to_string(),
+				});
+			}
+
+			if operation.from != operation.to {
+				match fs::symlink_metadata(&operation.to) {
+					Ok(_) => conflicts.push(RenameIssue {
+						path: operation.to.clone(),
+						reason: "destination already exists".to_string(),
+					}),
+					Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+					Err(error) => {
+						return Err(error).with_context(|| {
+							format!("Failed to inspect rename destination '{}'", operation.to.display())
+						});
+					}
+				}
+			}
+		}
+		Ok(conflicts)
+	}
+
+	fn plan(&self, file_type: FileType) -> anyhow::Result<RenamePlan> {
 		// collect all entries, filter only valid files
 		let mut entries: Vec<(PathBuf, DetectedKind)> = fs::read_dir(self)
 			.with_context(|| {
 				format!(
-					"Failed to read directory '{}' (file_type={file_type:?}, mode={mode:?})",
+					"Failed to read directory '{}' (file_type={file_type:?})",
 					self.display()
 				)
 			})?
@@ -272,61 +382,92 @@ impl Renamer for Path {
 		// sort by current file name
 		entries.sort_by_key(|(path, _)| path.file_name().map(ToOwned::to_owned));
 
-		if entries.is_empty() {
-			println!("\nEmpty folder! No files to process.\n");
-			return Ok(());
-		}
-
-		print_header();
-
 		let mut img_counter = 1;
 		let mut vid_counter = 1;
+		let mut operations = Vec::with_capacity(entries.len());
+		let mut skipped = Vec::new();
+
 		for (file_path, kind) in entries {
-			let rename = |rename_as: FileType, counter: &mut usize| -> anyhow::Result<()> {
-				file_path.rename(rename_as, *counter, mode)?;
-				*counter += 1;
-				Ok(())
+			let (rename_as, counter) = match (file_type, kind) {
+				(FileType::Photo | FileType::All, DetectedKind::Photo) => (FileType::Photo, img_counter),
+				(FileType::Video | FileType::All, DetectedKind::Video) => (FileType::Video, vid_counter),
+				_ => continue,
 			};
 
-			match (file_type, kind) {
-				(FileType::Photo | FileType::All, DetectedKind::Photo) => {
-					rename(FileType::Photo, &mut img_counter)?;
+			let new_name = match file_path.generate_new_name(rename_as, counter) {
+				Ok(name) => name,
+				Err(error) => {
+					log::warn!(
+						"Skipping '{}' because metadata could not be read: {error:#}",
+						file_path.display()
+					);
+					skipped.push(RenameIssue {
+						path: file_path,
+						reason: format!("{error:#}"),
+					});
+					continue;
 				}
-				(FileType::Video | FileType::All, DetectedKind::Video) => {
-					rename(FileType::Video, &mut vid_counter)?;
-				}
-				_ => {
-					// it should be unreachable due to filtering - do not panic
-					log::warn!("Skipping unsupported file: {}", file_path.display());
-				}
+			};
+
+			match kind {
+				DetectedKind::Photo => img_counter += 1,
+				DetectedKind::Video => vid_counter += 1,
+				DetectedKind::Other => unreachable!("unsupported files are filtered before planning"),
 			}
+
+			let parent = file_path.parent().unwrap_or_else(|| Self::new("."));
+			let to = parent.join(new_name);
+
+			operations.push(RenameOp {
+				from: file_path,
+				to,
+				kind,
+			});
 		}
 
-		println!("\n✅  Process completed!");
-		Ok(())
+		let conflicts = self.find_conflicts(&operations)?;
+
+		Ok(RenamePlan {
+			operations,
+			skipped,
+			conflicts,
+		})
 	}
 
-	fn rename(&self, file_type: FileType, num: usize, mode: RunMode) -> anyhow::Result<()> {
-		if let Some(parent_path) = self.parent() {
-			if let Some(old_file_name) = self.file_name() {
-				let new_file_name = self.generate_new_name(file_type, num)?;
-				println!("| {:<40} | {new_file_name:<40} |", old_file_name.to_string_lossy());
+	fn apply(&self, plan: &RenamePlan) -> anyhow::Result<RenameReport> {
+		let conflicts = self.find_conflicts(&plan.operations)?;
 
-				// apply changes only when explicitly requested
-				if mode.should_apply() {
-					let new_file_path = parent_path.join(&new_file_name);
-					fs::rename(self, &new_file_path).with_context(|| {
-						format!(
-							"Failed to rename file '{}' -> '{}'",
-							self.display(),
-							new_file_path.display()
-						)
-					})?;
-				}
-			}
+		if !conflicts.is_empty() {
+			let details = conflicts
+				.iter()
+				.map(|conflict| format!("'{}': {}", conflict.path.display(), conflict.reason))
+				.collect::<Vec<_>>()
+				.join(", ");
+			anyhow::bail!("Cannot apply rename plan due to conflicts: {details}");
 		}
 
-		Ok(())
+		let mut applied = 0;
+		for operation in &plan.operations {
+			if operation.from == operation.to {
+				continue;
+			}
+
+			// on Unix, fs::rename replaces an existing destination, so the pre-flight plan above must reject collisions first
+			fs::rename(&operation.from, &operation.to).with_context(|| {
+				format!(
+					"Failed to rename file '{}' -> '{}'",
+					operation.from.display(),
+					operation.to.display()
+				)
+			})?;
+			applied += 1;
+		}
+
+		Ok(RenameReport {
+			planned: plan.operations.len(),
+			applied,
+			skipped: plan.skipped.clone(),
+		})
 	}
 
 	fn to_lowercase_extension(&self) -> Option<String> {
@@ -360,11 +501,11 @@ mod tests {
 		assert_eq!(path.is_video(), expected, "Unexpected result for: {path_str}");
 	}
 
-	#[test_case("/random/directory/IMG_1234.HEIC", Some("heic".to_string()); "uppercase extension")]
-	#[test_case("/path/avideo.mov", Some("mov".to_string()); "lowercase extension")]
+	#[test_case("/random/directory/IMG_1234.HEIC", Some("heic"); "uppercase extension")]
+	#[test_case("/path/avideo.mov", Some("mov"); "lowercase extension")]
 	#[test_case("file", None; "no extension")]
-	fn test_to_lowercase_extension(path_str: &str, expected: Option<String>) {
+	fn test_to_lowercase_extension(path_str: &str, expected: Option<&str>) {
 		let path = Path::new(path_str);
-		assert_eq!(path.to_lowercase_extension(), expected);
+		assert_eq!(path.to_lowercase_extension().as_deref(), expected);
 	}
 }
