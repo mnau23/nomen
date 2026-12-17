@@ -235,6 +235,19 @@ impl Renamer for Path {
 
 		let format = context.format();
 		let extensions = format.extensions();
+		let brand_extension = context
+			.metadata()
+			.get("major_brand")
+			.and_then(|brand| match brand {
+				"qt  " => Some("mov"),
+				"isom" | "iso2" | "mp41" | "mp42" | "avc1" | "M4V " => Some("mp4"),
+				_ => None,
+			})
+			.filter(|brand_extension| {
+				extensions
+					.iter()
+					.any(|extension| extension.eq_ignore_ascii_case(brand_extension))
+			});
 		let current_extension = self
 			.extension()
 			.and_then(OsStr::to_str)
@@ -246,6 +259,7 @@ impl Renamer for Path {
 					.iter()
 					.any(|extension| extension.eq_ignore_ascii_case(current))
 			})
+			.or_else(|| brand_extension.map(str::to_string))
 			.or_else(|| {
 				extensions
 					.first()
