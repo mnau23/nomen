@@ -100,12 +100,24 @@ pub trait Renamer {
 	fn is_video(&self) -> bool;
 
 	/// Builds a rename plan without changing the filesystem.
+	///
+	/// # Errors
+	///
+	/// Returns an error if the directory cannot be read or a destination cannot be inspected.
 	fn plan(&self, file_type: FileType) -> anyhow::Result<RenamePlan>;
 
 	/// Finds duplicate or already occupied destinations in a set of rename operations.
+	///
+	/// # Errors
+	///
+	/// Returns an error if an operation refers to a different directory or a destination cannot be inspected.
 	fn find_conflicts(&self, operations: &[RenameOp]) -> anyhow::Result<Vec<RenameIssue>>;
 
 	/// Applies a previously generated plan.
+	///
+	/// # Errors
+	///
+	/// Returns an error if the plan has conflicts or a filesystem rename fails.
 	fn apply(&self, plan: &RenamePlan) -> anyhow::Result<RenameReport>;
 
 	fn to_lowercase_extension(&self) -> Option<String>;
@@ -489,11 +501,11 @@ mod tests {
 		assert_eq!(path.is_video(), expected, "Unexpected result for: {path_str}");
 	}
 
-	#[test_case("/random/directory/IMG_1234.HEIC", Some("heic".to_string()); "uppercase extension")]
-	#[test_case("/path/avideo.mov", Some("mov".to_string()); "lowercase extension")]
+	#[test_case("/random/directory/IMG_1234.HEIC", Some("heic"); "uppercase extension")]
+	#[test_case("/path/avideo.mov", Some("mov"); "lowercase extension")]
 	#[test_case("file", None; "no extension")]
-	fn test_to_lowercase_extension(path_str: &str, expected: Option<String>) {
+	fn test_to_lowercase_extension(path_str: &str, expected: Option<&str>) {
 		let path = Path::new(path_str);
-		assert_eq!(path.to_lowercase_extension(), expected);
+		assert_eq!(path.to_lowercase_extension().as_deref(), expected);
 	}
 }
