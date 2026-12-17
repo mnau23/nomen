@@ -29,8 +29,8 @@ fn test_get_photo_metadata_date(path_str: &str, expected: &str) {
 #[test_case("tests/data/video_with_creation_time.mp4", false, true ; "video file")]
 fn test_file_type_detection(path_str: &str, expected_photo: bool, expected_video: bool) {
 	let path = Path::new(path_str);
-	assert_eq!(path.is_photo(), expected_photo, "is_photo failed for {}", path_str);
-	assert_eq!(path.is_video(), expected_video, "is_video failed for {}", path_str);
+	assert_eq!(path.is_photo(), expected_photo, "is_photo failed for {path_str}");
+	assert_eq!(path.is_video(), expected_video, "is_video failed for {path_str}");
 }
 
 #[test_case("tests/data/photo_with_exif.jpg", FileType::Photo, 1, "2025-09-27_Photo001.jpg"; "photo file")]
@@ -64,7 +64,7 @@ impl TestDirectory {
 			let path = std::env::temp_dir().join(format!("nomen-test-{}-{id}", std::process::id()));
 			match fs::create_dir(&path) {
 				Ok(()) => return Self(path),
-				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
 				Err(error) => panic!("create temporary test directory: {error}"),
 			}
 		}
@@ -137,8 +137,8 @@ fn mixed_media_plan_is_a_dry_run_until_applied() {
 
 	// the plan should include one photo and one video with their independently numbered names
 	assert_eq!(plan.operations.len(), 2);
-	assert!(plan.conflicts.is_empty());
-	assert!(plan.skipped.is_empty());
+	assert_eq!(plan.conflicts.len(), 0);
+	assert_eq!(plan.skipped.len(), 0);
 	assert!(
 		plan.operations
 			.iter()
@@ -195,8 +195,8 @@ fn renaming_files_with_wrong_extensions_uses_detected_extensions() {
 		.plan(FileType::All)
 		.expect("plan renames for mislabeled media");
 	assert_eq!(plan.operations.len(), 2);
-	assert!(plan.conflicts.is_empty());
-	assert!(plan.skipped.is_empty());
+	assert_eq!(plan.conflicts.len(), 0);
+	assert_eq!(plan.skipped.len(), 0);
 
 	let photo_operation = plan
 		.operations
