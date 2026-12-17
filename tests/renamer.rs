@@ -2,7 +2,7 @@ use nomen::models::FileType;
 use nomen::renamer::{DetectedKind, Renamer};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
 use test_case::test_case;
 
 /// Generate fake video files: `ffmpeg -f lavfi -i color=c=black:s=320x240:d=1 -c:v prores_ks -profile:v 0 tests/data/file.mov`.\
@@ -58,13 +58,16 @@ struct TestDirectory(PathBuf);
 
 impl TestDirectory {
 	fn new() -> Self {
-		let unique = SystemTime::now()
-			.duration_since(UNIX_EPOCH)
-			.expect("system clock is before UNIX epoch")
-			.as_nanos();
-		let path = std::env::temp_dir().join(format!("nomen-test-{}-{unique}", std::process::id()));
-		fs::create_dir(&path).expect("create temporary test directory");
-		Self(path)
+		static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+		loop {
+			let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+			let path = std::env::temp_dir().join(format!("nomen-test-{}-{id}", std::process::id()));
+			match fs::create_dir(&path) {
+				Ok(()) => return Self(path),
+				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+				Err(error) => panic!("create temporary test directory: {error}"),
+			}
+		}
 	}
 }
 
@@ -166,4 +169,81 @@ fn mixed_media_plan_is_a_dry_run_until_applied() {
 	assert!(!video.exists());
 	assert!(photo_destination.exists());
 	assert!(video_destination.exists());
+}
+
+#[test]
+fn renaming_files_with_wrong_extensions_uses_detected_extensions() {
+	let directory = TestDirectory::new();
+	let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+	let photo = directory.0.join("mislabelled-photo.mp4");
+	let video = directory.0.join("mislabelled-video.jpg");
+	fs::copy(data.join("actually_photo.mp4"), &photo).expect("copy photo with video extension");
+	fs::copy(data.join("actually_video.jpg"), &video).expect("copy video with photo extension");
+
+	let photo_metadata = photo.get_photo_metadata().expect("read photo metadata");
+	let video_metadata = video.get_video_metadata().expect("read video metadata");
+	let photo_extension = photo_metadata.extension.expect("detect photo extension");
+	let video_extension = video_metadata.extension.expect("detect video extension");
+
+	// the fixtures' content identifies these formats despite their deliberately incorrect suffixes
+	assert_eq!(photo_extension, "jpg");
+	assert_eq!(video_extension, "mp4");
+
+	let plan = directory
+		.0
+		.as_path()
+		.plan(FileType::All)
+		.expect("plan renames for mislabeled media");
+	assert_eq!(plan.operations.len(), 2);
+	assert!(plan.conflicts.is_empty());
+	assert!(plan.skipped.is_empty());
+
+	let photo_operation = plan
+		.operations
+		.iter()
+		.find(|operation| operation.from == photo)
+		.expect("find photo operation");
+	let video_operation = plan
+		.operations
+		.iter()
+		.find(|operation| operation.from == video)
+		.expect("find video operation");
+
+	// each planned destination must use the extension detected from the file content
+	let photo_destination = photo_operation.to.clone();
+	let video_destination = video_operation.to.clone();
+	assert_eq!(
+		photo_destination.extension().and_then(|ext| ext.to_str()),
+		Some(photo_extension.as_str())
+	);
+	assert_eq!(
+		video_destination.extension().and_then(|ext| ext.to_str()),
+		Some(video_extension.as_str())
+	);
+	// planning is still a dry run: must leave both mislabeled sources untouched
+	assert!(photo.exists());
+	assert!(video.exists());
+	assert!(!photo_destination.exists());
+	assert!(!video_destination.exists());
+
+	directory
+		.0
+		.as_path()
+		.apply(&plan)
+		.expect("apply corrected-extension renames");
+	// applying the plan moves the original files to the destinations with corrected suffixes
+	assert!(!photo.exists());
+	assert!(!video.exists());
+	assert!(photo_destination.exists());
+	assert!(video_destination.exists());
+
+	// check that the contents of the moved files match the original files
+	assert_eq!(
+		fs::read(&photo_destination).unwrap(),
+		fs::read(data.join("actually_photo.mp4")).unwrap()
+	);
+	assert_eq!(
+		fs::read(&video_destination).unwrap(),
+		fs::read(data.join("actually_video.jpg")).unwrap()
+	);
 }
